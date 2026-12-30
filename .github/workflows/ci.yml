@@ -1,0 +1,83 @@
+﻿name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install test dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run pytest
+        run: pytest -v
+
+  smoke-test:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t test-api-mlops:ci .
+
+      - name: Start container
+        run: docker run -d --name api-mlops-ci -p 8000:8000 test-api-mlops:ci
+
+      - name: Wait for healthy status
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' api-mlops-ci)
+            echo "Attempt $i: health=$status"
+            if [ "$status" = "healthy" ]; then
+              break
+            fi
+            if [ "$status" = "unhealthy" ]; then
+              docker logs api-mlops-ci
+              exit 1
+            fi
+            sleep 2
+          done
+
+      - name: Verify /health
+        run: |
+          python3 -c "
+          import urllib.request, json
+          h = json.loads(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).read())
+          assert h['status'] == 'ok' and h['model_loaded'] is True
+          "
+
+      - name: Verify /predict and 422 validation
+        run: |
+          python3 -c "
+          import urllib.request, urllib.error, json
+          p = json.loads(urllib.request.urlopen('http://127.0.0.1:8000/predict?stock_actuel=100&ventes_jour=20', timeout=5).read())
+          assert p['jours_de_stock_restants_predits'] > 0
+          try:
+              urllib.request.urlopen('http://127.0.0.1:8000/predict?stock_actuel=100&ventes_jour=0', timeout=5)
+              raise AssertionError('Expected 422')
+          except urllib.error.HTTPError as e:
+              assert e.code == 422
+          "
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker logs api-mlops-ci
+
+      - name: Cleanup container
+        if: always()
+        run: docker rm -f api-mlops-ci || true
