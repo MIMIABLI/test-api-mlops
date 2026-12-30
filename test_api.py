@@ -32,6 +32,8 @@ def test_predict_invalid_type_returns_422():
     with TestClient(app) as client:
         response = client.get("/predict", params={"stock_actuel": "abc", "ventes_jour": 20})
         assert response.status_code == 422
+
+
 def test_predict_negative_stock_returns_422():
     with TestClient(app) as client:
         response = client.get("/predict", params={"stock_actuel": -1, "ventes_jour": 20})
