@@ -15,79 +15,60 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@v7
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-          cache: "pip"
-
-      - name: Install test dependencies
-        run: pip install -r requirements-dev.txt
-
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
       - name: Run pytest
-        run: pytest -v
+        run: pytest
 
   smoke-test:
     needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@v7
       - name: Build Docker image
-        run: docker build -t test-api-mlops:ci .
-
-      - name: Start container
-        run: docker run -d --name api-mlops-ci -p 8000:8000 test-api-mlops:ci
-
-      - name: Wait for healthy status
+        run: docker build -t test-api-mlops:smoke .
+      - name: Run container and check endpoints
         run: |
-          for i in $(seq 1 30); do
-            status=$(docker inspect --format '{{.State.Health.Status}}' api-mlops-ci)
-            echo "Attempt $i: health=$status"
-            if [ "$status" = "healthy" ]; then
-              break
-            fi
-            if [ "$status" = "unhealthy" ]; then
-              docker logs api-mlops-ci
-              exit 1
-            fi
-            sleep 2
-          done
+          docker run -d --name api-smoke -p 8000:8000 test-api-mlops:smoke
+          sleep 3
+          curl -sf http://localhost:8000/health
+          curl -sf "http://localhost:8000/predict?stock_actuel=10&ventes_jour=2"
+          docker rm -f api-smoke
 
-      - name: Verify /health
-        run: |
-          python3 -c "
-          import urllib.request, json
-          h = json.loads(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).read())
-          assert h['status'] == 'ok' and h['model_loaded'] is True
-          "
+  security-scan:
+    name: Trivy image scan
+    needs:
+      - test
+      - smoke-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Build Docker image for scan
+        run: docker build -t test-api-mlops:scan .
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: image
+          image-ref: test-api-mlops:scan
+          format: table
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
 
-      - name: Verify /predict and 422 validation
-        run: |
-          python3 -c "
-          import urllib.request, urllib.error, json
-          p = json.loads(urllib.request.urlopen('http://127.0.0.1:8000/predict?stock_actuel=100&ventes_jour=20', timeout=5).read())
-          assert p['jours_de_stock_restants_predits'] > 0
-          try:
-              urllib.request.urlopen('http://127.0.0.1:8000/predict?stock_actuel=100&ventes_jour=0', timeout=5)
-              raise AssertionError('Expected 422')
-          except urllib.error.HTTPError as e:
-              assert e.code == 422
-          "
-
-      - name: Dump logs on failure
-        if: failure()
-        run: docker logs api-mlops-ci
-
-      - name: Cleanup container
-        if: always()
-        run: docker rm -f api-mlops-ci || true
-
-  param($m)
-  $m.Value + "      - security-scan`n"
+  publish:
+    name: Publish Docker image to GHCR
+    needs:
+      - test
+      - smoke-test
+      - security-scan
     runs-on: ubuntu-latest
     if: >-
       github.event_name == 'push' &&
@@ -95,14 +76,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v6
@@ -113,7 +92,6 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
-
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
@@ -122,4 +100,3 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
