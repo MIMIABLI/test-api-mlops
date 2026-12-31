@@ -86,11 +86,8 @@ jobs:
         if: always()
         run: docker rm -f api-mlops-ci || true
 
-  publish:
-    name: Publish Docker image to GHCR
-    needs:
-      - test
-      - smoke-test
+  param($m)
+  $m.Value + "      - security-scan`n"
     runs-on: ubuntu-latest
     if: >-
       github.event_name == 'push' &&
@@ -125,3 +122,4 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
